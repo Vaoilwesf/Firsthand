@@ -1,0 +1,9 @@
+{
+    "display_name": "Firsthand",
+    "loading_order": 160,
+    "requires": [],
+    "js": "index.js",
+    "css": "style.css",
+    "version": "0.2.1",
+    "auto_update": false
+}
