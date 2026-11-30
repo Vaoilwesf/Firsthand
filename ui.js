@@ -1,4 +1,4 @@
-import { aboutParticipant, CATEGORIES, CHAR_KNOWS_USER, DIRECTIONS, USER_KNOWS_CHAR } from './model.js';
+import { CATEGORIES, CHAR_KNOWS_USER, DIRECTIONS, USER_KNOWS_CHAR } from './model.js';
 
 function element(tag, className = '', text = '') {
     const node = document.createElement(tag);
@@ -39,14 +39,9 @@ function owner(pair, direction) {
     return direction === USER_KNOWS_CHAR ? [pair.persona, pair.character] : [pair.character, pair.persona];
 }
 
-function subjectLabel(subject, direction) {
-    return `Факты ${aboutParticipant(subject.name, direction === USER_KNOWS_CHAR ? 'персонаже' : 'персоне')}`;
-}
-
 function narrativeNode(node) {
     if (node.nodeType === Node.TEXT_NODE) return !!node.textContent.trim();
-    if (!(node instanceof Element) || !node.textContent.trim()) return false;
-    return node.matches('p, blockquote, ul, ol, h1, h2, h3, h4, table, pre, div:not([class]):not([id])');
+    return node instanceof Element && node.matches('p, blockquote, ul, ol, h1, h2, h3, h4, table, pre, div:not([class]):not([id])') && !!node.textContent.trim();
 }
 
 export function makeUi({ getView, profiles, getStatus, options, editFact, downloadDebug, clearDebug,
@@ -56,18 +51,20 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
     const shell = element('div', 'firsthand-shell');
     const header = element('div', 'firsthand-header');
     const faces = element('div', 'firsthand-faces');
-    const toggle = button('Развернуть факты', 'fa-chevron-down');
+    const toggle = button('Раскрыть все записи', 'fa-layer-group');
+    const foldLabel = element('span');
+    const foldCount = element('span', 'firsthand-fold-count');
+    toggle.append(foldLabel, foldCount, icon('fa-chevron-down'));
     toggle.classList.add('firsthand-fold');
     toggle.setAttribute('aria-controls', 'firsthand-chat-panel');
     const panel = element('div', 'firsthand-fold-space');
     panel.id = 'firsthand-chat-panel';
-    const inner = element('div', 'firsthand-fold-inner');
-    const preview = element('div', 'firsthand-lists');
-    inner.append(preview);
-    panel.append(inner);
-    header.append(faces, toggle);
+    const latest = element('div', 'firsthand-latest');
+    const preview = element('div', 'firsthand-topics');
+    panel.append(preview);
+    header.append(toggle);
     const blockContent = element('div', 'firsthand-block-content');
-    blockContent.append(header, panel);
+    blockContent.append(header, faces, latest, panel);
     const progress = element('div', 'firsthand-analysis-progress');
     progress.setAttribute('role', 'status');
     progress.hidden = true;
@@ -79,8 +76,9 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
     const retry = button('Повторить анализ сообщений', 'fa-rotate-right');
     retry.title = 'Анализ не завершился. Повторить';
     retry.onclick = retryAnalysis;
-    retryBar.append(retry);
-    shell.append(blockContent, progress, retryBar);
+    retryBar.append(element('small', '', 'Сбой'), retry);
+    header.append(retryBar);
+    shell.append(blockContent, progress);
     block.append(shell);
 
     const dialog = element('dialog', 'firsthand-window firsthand-theme');
@@ -91,7 +89,7 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
     title.id = 'firsthand-title';
     const toolbar = element('div', 'firsthand-toolbar');
     const headerProfile = profilePicker('Профиль подключения');
-    const history = button('Прочитать историю', 'fa-book-open', true);
+    const history = button('Прочитать историю', 'fa-book-open');
     history.classList.add('firsthand-read');
     toolbar.append(title, history, headerProfile.field, close);
     const tabs = element('nav', 'firsthand-tabs');
@@ -102,8 +100,10 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
     const manager = element('div', 'firsthand-manager');
     const folders = element('nav', 'firsthand-folders');
     folders.setAttribute('aria-label', 'Категории фактов');
-    const factsLists = element('div', 'firsthand-lists firsthand-editor-lists');
-    manager.append(folders, factsLists);
+    const menuCovers = element('nav', 'firsthand-faces firsthand-menu-covers');
+    menuCovers.setAttribute('aria-label', 'Выбор героя');
+    const factsLists = element('div', 'firsthand-editor-lists');
+    manager.append(menuCovers, folders, factsLists);
     const config = element('div', 'firsthand-settings');
     const status = element('p', 'firsthand-status firsthand-window-status');
     status.setAttribute('role', 'status');
@@ -116,6 +116,7 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
     let current;
     let selected = USER_KNOWS_CHAR;
     let expanded = false;
+    let archiveDirty = true;
     let activeTab = 'facts';
     let rendered = '';
     let categoryFilter = '';
@@ -271,7 +272,6 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
         const folder = button(label, glyph, true);
         folder.classList.add('firsthand-folder');
         folder.dataset.category = key;
-        if (key === 'family') folder.append(icon('fa-heart'));
         folder.onclick = () => { categoryFilter = key; renderManager(); };
         folders.append(folder);
     }
@@ -339,9 +339,13 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
 
     function manageFact(node, fact) {
         const actions = element('div', 'firsthand-fact-actions');
+        const more = button('Действия с записью', 'fa-ellipsis');
         const edit = button('Править факт', 'fa-pen');
         const remove = button('Удалить факт', 'fa-trash-can');
-        actions.append(edit, remove);
+        const back = button('Закрыть действия', 'fa-xmark');
+        more.onclick = () => { actions.replaceChildren(edit, remove, back); edit.focus(); };
+        back.onclick = () => { actions.replaceChildren(more); more.focus(); };
+        actions.append(more);
         node.append(actions);
 
         remove.onclick = () => {
@@ -351,7 +355,7 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
             confirm.onclick = () => {
                 if (editFact(current.pair.scope, fact.id, null)) showManagerFeedback('Факт удалён.');
             };
-            cancel.onclick = () => actions.replaceChildren(edit, remove);
+            cancel.onclick = () => { actions.replaceChildren(edit, remove, back); remove.focus(); };
             cancel.focus();
         };
 
@@ -363,6 +367,12 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
             text.maxLength = 180;
             text.rows = 2;
             text.setAttribute('aria-label', 'Текст факта');
+            const note = element('input');
+            note.type = 'text';
+            note.value = fact.sourceNote ?? '';
+            note.maxLength = 100;
+            note.placeholder = 'Как об этом узнали';
+            note.setAttribute('aria-label', 'Сноска к факту');
             const category = element('select', 'firsthand-select');
             category.setAttribute('aria-label', 'Категория');
             category.append(...Object.entries(CATEGORIES).map(([key, [label]]) => option(key, label)));
@@ -374,7 +384,7 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
             message.setAttribute('role', 'alert');
             const controls = element('div', 'firsthand-fact-actions');
             controls.append(save, cancel);
-            form.append(text, category, controls, message);
+            form.append(text, note, category, controls, message);
             node.hidden = true;
             node.after(form);
             text.focus();
@@ -382,13 +392,14 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
             cancel.onclick = () => { form.remove(); node.hidden = false; edit.focus(); };
             form.onsubmit = event => {
                 event.preventDefault();
-                if (editFact(current.pair.scope, fact.id, { text: text.value, category: category.value })) showManagerFeedback('Факт сохранён.');
+                if (editFact(current.pair.scope, fact.id, { text: text.value, category: category.value, sourceNote: note.value })) showManagerFeedback('Факт сохранён.');
                 else message.textContent = 'Введите короткий факт, которого ещё нет в списке.';
             };
         };
     }
 
     function showManagerFeedback(text) {
+        renderManager();
         live.textContent = text;
         manager.append(live);
         folders.querySelector('[aria-pressed="true"]')?.focus();
@@ -402,110 +413,146 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
     }
 
     function showFactActions(fact) {
+        selected = fact.direction;
         categoryFilter = fact.category;
         openWindow('facts');
         const item = Array.from(factsLists.querySelectorAll('[data-fact-id]')).find(node => node.dataset.factId === fact.id);
-        item?.querySelector('button')?.focus();
+        item?.querySelector('button')?.click();
     }
 
-    function renderLists(target, managing) {
-        target.replaceChildren();
-        if (!current?.pair) {
-            if (managing) target.append(element('p', 'firsthand-empty', 'Откройте чат с персонажем.'));
-            return;
-        }
+    function cover(direction, interactive) {
+        const [learner, subject] = owner(current.pair, direction);
+        const label = `Знает · ${learner.name}`;
+        const face = interactive ? button(`${subject.name}. ${label}`) : element('div');
+        face.classList.add('firsthand-cover');
+        face.dataset.direction = direction;
+        const image = element('img', 'firsthand-cover-art');
+        image.alt = '';
+        image.decoding = 'async';
+        if (interactive) image.loading = 'lazy';
+        image.draggable = false;
+        image.onerror = () => {
+            image.onerror = () => { image.hidden = true; };
+            image.src = subject.thumb;
+        };
+        image.src = interactive && subject.portrait ? subject.portrait : subject.thumb;
+        const caption = element('span', 'firsthand-cover-copy');
+        caption.append(element('strong', '', subject.name), element('small', '', label));
+        face.append(image, caption);
+        if (interactive) face.onclick = () => { selected = direction; renderManager(); };
+        return face;
+    }
+
+    function renderCovers() {
+        faces.replaceChildren();
+        menuCovers.replaceChildren();
+        if (!current.pair) return;
         for (const direction of DIRECTIONS) {
-            const column = element('section', 'firsthand-list');
-            column.dataset.direction = direction;
-            const [learner, subject] = owner(current.pair, direction);
-            const label = subjectLabel(subject, direction);
-            column.setAttribute('aria-label', `${learner.name}. ${label}`);
-            if (managing) column.append(participant(learner, label, direction));
-            for (const [category, [label, glyph]] of Object.entries(CATEGORIES)) {
-                if (managing && categoryFilter && categoryFilter !== category) continue;
-                const group = current.facts.filter(fact => fact.direction === direction && fact.category === category);
-                if (!group.length) continue;
-                const body = element('section', 'firsthand-category');
-                body.dataset.category = category;
-                const name = element('h4');
-                name.append(icon(glyph), label);
-                if (managing && category === 'family') name.append(icon('fa-heart'));
-                body.append(name);
-                for (const fact of group) {
-                    const node = element('div', 'firsthand-fact');
-                    node.dataset.factId = fact.id;
-                    node.classList.toggle('firsthand-new', fact.fresh);
-                    node.append(element('span', 'firsthand-text', fact.text));
-                    if (managing) {
-                        manageFact(node, fact);
-                    } else {
-                        const actions = button('Править или удалить факт', 'fa-ellipsis');
-                        actions.classList.add('firsthand-fact-menu');
-                        actions.onclick = () => showFactActions(fact);
-                        node.append(actions);
-                    }
-                    body.append(node);
-                }
-                column.append(body);
-            }
-            if (!column.querySelector('.firsthand-category')) column.append(element('p', 'firsthand-empty', 'Пока нет фактов.'));
-            target.append(column);
+            faces.append(cover(direction, false));
+            menuCovers.append(cover(direction, true));
         }
     }
 
-    function highlight() {
-        if (!expanded || !block.isConnected) return;
-        for (const node of preview.querySelectorAll('.firsthand-new')) {
-            if (!node.getClientRects().length || played.has(node.dataset.factId)) continue;
-            played.add(node.dataset.factId);
-            node.classList.add('firsthand-trace');
+    function factCard(fact, managing) {
+        const [, subject] = owner(current.pair, fact.direction);
+        const [category, glyph] = CATEGORIES[fact.category];
+        const card = element('article', 'firsthand-fact');
+        card.dataset.factId = fact.id;
+        card.dataset.category = fact.category;
+        card.dataset.direction = fact.direction;
+        card.classList.toggle('firsthand-new', fact.fresh);
+        const copy = element('div', 'firsthand-text');
+        const meta = element('small', 'firsthand-meta', managing ? category : subject.name);
+        copy.append(meta, element('span', '', fact.text));
+        if (fact.sourceNote) {
+            const note = element('small', 'firsthand-source-note');
+            note.append(icon('fa-quote-left'), fact.sourceNote);
+            copy.append(note);
         }
+        card.append(icon(glyph), copy);
+        if (managing) manageFact(card, fact);
+        else {
+            const actions = button('Править или удалить факт', 'fa-ellipsis');
+            actions.classList.add('firsthand-fact-menu');
+            actions.onclick = () => showFactActions(fact);
+            card.append(actions);
+        }
+        return card;
+    }
+
+    function renderLatest() {
+        latest.replaceChildren();
+        for (const fact of current.facts.slice(-2).reverse()) {
+            const [, subject] = owner(current.pair, fact.direction);
+            const slip = button(`${subject.name}. ${fact.text}. Раскрыть все записи`);
+            slip.classList.add('firsthand-slip');
+            slip.classList.toggle('firsthand-new', fact.fresh);
+            slip.dataset.category = fact.category;
+            slip.setAttribute('aria-controls', panel.id);
+            const name = element('span', 'firsthand-slip-name');
+            name.append(icon(CATEGORIES[fact.category][1]), subject.name);
+            slip.append(name, element('span', '', fact.text));
+            slip.onclick = () => { expanded = true; syncHeader(); toggle.focus({ preventScroll: true }); };
+            latest.append(slip);
+        }
+        if (!current.facts.length) latest.append(element('p', 'firsthand-empty', 'Пока нет записей.'));
+    }
+
+    function renderArchive() {
+        preview.replaceChildren();
+        const facts = [...current.facts].reverse();
+        for (const [category, [label, glyph]] of Object.entries(CATEGORIES)) {
+            const group = facts.filter(fact => fact.category === category);
+            if (!group.length) continue;
+            const topic = element('section', 'firsthand-category');
+            topic.dataset.category = category;
+            const title = element('h4');
+            title.append(icon(glyph), label, element('small', '', String(group.length)));
+            const entries = element('div', 'firsthand-cards');
+            for (const fact of group) entries.append(factCard(fact, false));
+            topic.append(title, entries);
+            preview.append(topic);
+        }
+        if (!facts.length) preview.append(element('p', 'firsthand-empty', 'Пока нет записей.'));
+        archiveDirty = false;
     }
 
     function syncHeader() {
-        block.classList.toggle('firsthand-open', expanded);
-        block.dataset.side = selected;
-        panel.inert = !expanded;
+        const label = expanded ? 'Свернуть записи' : 'Раскрыть все записи';
+        foldLabel.textContent = label;
+        foldCount.textContent = String(current.facts.length);
+        toggle.setAttribute('aria-label', label);
         toggle.setAttribute('aria-expanded', String(expanded));
-        toggle.setAttribute('aria-label', expanded ? 'Свернуть факты' : 'Развернуть факты');
-        for (const face of faces.children) face.setAttribute('aria-pressed', String(face.dataset.side === selected));
-        requestAnimationFrame(highlight);
-    }
-
-    function renderFaces() {
-        faces.replaceChildren();
-        if (!current.pair) return;
-        for (const direction of DIRECTIONS) {
-            const [learner, subject] = owner(current.pair, direction);
-            const label = subjectLabel(subject, direction);
-            const face = button(`${learner.name}. ${label}`);
-            face.classList.add('firsthand-person', direction === CHAR_KNOWS_USER ? 'firsthand-character' : 'firsthand-persona');
-            face.dataset.side = direction;
-            face.append(...participantContents(learner, label, direction));
-            face.onclick = () => { selected = direction; expanded = true; syncHeader(); };
-            faces.append(face);
+        latest.hidden = expanded;
+        panel.hidden = !expanded;
+        block.classList.toggle('firsthand-open', expanded);
+        if (expanded && archiveDirty) {
+            renderArchive();
+            for (const card of preview.querySelectorAll('.firsthand-new')) {
+                if (played.has(card.dataset.factId)) continue;
+                played.add(card.dataset.factId);
+                card.classList.add('firsthand-trace');
+            }
         }
-    }
-
-    function participantContents(learner, label, direction) {
-        const image = element('img', 'firsthand-avatar');
-        Object.assign(image, { src: learner.thumb, alt: '', width: 34, height: 34, decoding: 'async' });
-        const name = element('span', 'firsthand-name');
-        name.append(element('strong', '', learner.name), element('small', '', label));
-        const count = element('span', 'firsthand-count', String(current.facts.filter(fact => fact.direction === direction).length));
-        return [image, name, count];
-    }
-
-    function participant(learner, label, direction) {
-        const heading = element('h3', `firsthand-owner ${direction === CHAR_KNOWS_USER ? 'firsthand-character' : 'firsthand-persona'}`);
-        heading.append(...participantContents(learner, label, direction));
-        return heading;
     }
 
     function renderManager() {
         if (!dialog.open || activeTab !== 'facts') return;
+        menuCovers.dataset.selected = selected;
+        for (const face of menuCovers.children) face.setAttribute('aria-pressed', String(face.dataset.direction === selected));
         for (const folder of folders.children) folder.setAttribute('aria-pressed', String(folder.dataset.category === categoryFilter));
-        renderLists(factsLists, true);
+        factsLists.replaceChildren();
+        if (!current?.pair) {
+            factsLists.append(element('p', 'firsthand-empty', 'Откройте чат с персонажем.'));
+            return;
+        }
+        const [learner, subject] = owner(current.pair, selected);
+        const title = element('h3', 'firsthand-subject');
+        title.append(subject.name, element('small', '', `Знает · ${learner.name}`));
+        factsLists.append(title);
+        const facts = current.facts.filter(fact => fact.direction === selected && (!categoryFilter || fact.category === categoryFilter));
+        for (const fact of facts.reverse()) factsLists.append(factCard(fact, true));
+        if (!facts.length) factsLists.append(element('p', 'firsthand-empty', 'Здесь пока нет записей.'));
     }
 
     function place(replyId) {
@@ -520,23 +567,24 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
         const index = current.settings.position === 'middle' ? Math.ceil(nodes.length / 2) - 1 : nodes.length - 1;
         const target = nodes[index] ?? text;
         if (target.nextSibling !== block) target.after(block);
-        requestAnimationFrame(highlight);
     }
 
     function render(data) {
         const changedScope = current?.pair?.scope !== data.pair?.scope;
+        const coversChanged = changedScope || JSON.stringify(current?.pair) !== JSON.stringify(data.pair);
         if (changedScope) { expanded = false; selected = USER_KNOWS_CHAR; categoryFilter = ''; profileFeedback = ''; played.clear(); }
         current = data;
         showDebug(data.debug);
         showRequests(data.requests);
         const limitText = `Чтение использует до ${data.settings.contextSize} последних сообщений текущего чата.`;
-        history.title = limitText;
+        history.title = `Прочитать историю. ${limitText}`;
         historyLimit.textContent = limitText;
         const signature = JSON.stringify([data.pair, data.facts]);
         if (rendered !== signature) {
             rendered = signature;
-            renderFaces();
-            renderLists(preview, false);
+            if (coversChanged) renderCovers();
+            archiveDirty = true;
+            renderLatest();
             syncHeader();
             renderManager();
         }

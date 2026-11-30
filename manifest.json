@@ -4,6 +4,6 @@
     "requires": [],
     "js": "index.js",
     "css": "style.css",
-    "version": "0.2.1",
+    "version": "0.3.0",
     "auto_update": false
 }

@@ -2,7 +2,7 @@ import {
     default_avatar, default_user_avatar, event_types, eventSource, extension_prompt_roles,
     extension_prompt_types, getThumbnailUrl, isGenerating, saveSettingsDebounced, setExtensionPrompt,
 } from '../../../../script.js';
-import { user_avatar } from '../../../personas.js';
+import { getUserAvatar, user_avatar } from '../../../personas.js';
 import { ConnectionManagerRequestService } from '../../shared.js';
 import { download } from '../../../utils.js';
 import { makeActivityMonitor } from './activity.js';
@@ -18,7 +18,7 @@ const DEFAULTS = { profileId: '', analysisEvery: 6, contextSize: 18, reminderEve
 const ROLEPLAY_TYPES = new Set([undefined, null, 'normal', 'continue', 'regenerate', 'swipe', 'append', 'appendFinal']);
 const REQUEST_TIMEOUT = 90_000;
 const CHECK_TIMEOUT = 25_000;
-const OUTPUT_TOKENS = 950;
+const OUTPUT_TOKENS = 1450;
 const context = () => SillyTavern.getContext();
 
 let timer;
@@ -103,11 +103,13 @@ function pairFor(ctx, reply, forcedId) {
     const character = {
         name: card.name || ctx.name2,
         avatar: card.avatar,
+        portrait: card.avatar && card.avatar !== 'none' ? `/characters/${encodeURIComponent(card.avatar)}` : default_avatar,
         thumb: card.avatar && card.avatar !== 'none' ? getThumbnailUrl('avatar', card.avatar) : default_avatar,
     };
     const persona = {
         name: ctx.name1,
         avatar: user_avatar,
+        portrait: user_avatar ? getUserAvatar(encodeURIComponent(user_avatar)) : default_user_avatar,
         thumb: user_avatar ? getThumbnailUrl('persona', user_avatar) : default_user_avatar,
     };
     const key = JSON.stringify([character.avatar && character.avatar !== 'none' ? character.avatar : character.name, persona.avatar || persona.name]);
@@ -234,7 +236,9 @@ function editFact(scope, id, patch) {
         const key = factKey(fact.direction, text);
         const duplicate = visibleFacts(saved, story(ctx, pair)).some(other => other.id !== id && factKey(other.direction, other.text) === key);
         if (duplicate) return false;
-        Object.assign(fact, { text, category: patch.category, evidence: [] });
+        if (text !== fact.text) fact.evidence = [];
+        Object.assign(fact, { text, category: patch.category });
+        if (typeof patch.sourceNote === 'string') fact.sourceNote = normalizeFact(patch.sourceNote).slice(0, 100);
     } else {
         saved.facts.splice(index, 1);
     }
