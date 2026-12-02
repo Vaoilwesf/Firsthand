@@ -47,39 +47,20 @@ function narrativeNode(node) {
 export function makeUi({ getView, profiles, getStatus, options, editFact, downloadDebug, clearDebug,
     checkConnection, readHistory, retryAnalysis, profilesRefreshed }) {
     const block = element('section', 'firsthand-block firsthand-theme');
-    block.setAttribute('aria-label', 'Кто что знает');
-    const shell = element('div', 'firsthand-shell');
-    const header = element('div', 'firsthand-header');
-    const faces = element('div', 'firsthand-faces');
-    const toggle = button('Раскрыть все записи', 'fa-layer-group');
-    const foldLabel = element('span');
-    const foldCount = element('span', 'firsthand-fold-count');
-    toggle.append(foldLabel, foldCount, icon('fa-chevron-down'));
-    toggle.classList.add('firsthand-fold');
-    toggle.setAttribute('aria-controls', 'firsthand-chat-panel');
-    const panel = element('div', 'firsthand-fold-space');
-    panel.id = 'firsthand-chat-panel';
-    const latest = element('div', 'firsthand-latest');
-    const preview = element('div', 'firsthand-topics');
-    panel.append(preview);
-    header.append(toggle);
-    const blockContent = element('div', 'firsthand-block-content');
-    blockContent.append(header, faces, latest, panel);
-    const progress = element('div', 'firsthand-analysis-progress');
-    progress.setAttribute('role', 'status');
-    progress.hidden = true;
-    const progressIcon = icon('fa-hourglass-half');
-    const progressText = element('span');
-    progress.append(progressIcon, progressText);
-    const retryBar = element('div', 'firsthand-retry-bar');
-    retryBar.hidden = true;
+    block.setAttribute('role', 'status');
+    block.setAttribute('aria-label', 'Новый факт');
+    const noticeAvatar = element('img', 'firsthand-notice-avatar');
+    noticeAvatar.alt = '';
+    noticeAvatar.decoding = 'async';
+    const noticeCopy = element('div', 'firsthand-notice-copy');
+    const noticeName = element('strong');
+    const noticeText = element('span');
+    noticeCopy.append(noticeName, noticeText);
+    block.append(noticeAvatar, noticeCopy);
     const retry = button('Повторить анализ сообщений', 'fa-rotate-right');
-    retry.title = 'Анализ не завершился. Повторить';
+    retry.title = 'Повторить анализ';
+    retry.hidden = true;
     retry.onclick = retryAnalysis;
-    retryBar.append(element('small', '', 'Сбой'), retry);
-    header.append(retryBar);
-    shell.append(blockContent, progress);
-    block.append(shell);
 
     const dialog = element('dialog', 'firsthand-window firsthand-theme');
     dialog.setAttribute('aria-labelledby', 'firsthand-title');
@@ -110,13 +91,13 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
     const fields = {};
     const live = element('p', 'firsthand-status');
     live.setAttribute('role', 'status');
-    dialog.append(toolbar, status, tabs, manager, config);
+    const feedback = element('div', 'firsthand-feedback');
+    feedback.append(status, retry);
+    dialog.append(toolbar, feedback, tabs, manager, config);
     document.body.append(dialog);
 
     let current;
     let selected = USER_KNOWS_CHAR;
-    let expanded = false;
-    let archiveDirty = true;
     let activeTab = 'facts';
     let rendered = '';
     let categoryFilter = '';
@@ -125,7 +106,6 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
     let available = false;
     let requests = { checking: false, reading: false, connectionStatus: '', waitingScopes: [] };
     let profileFeedback = '';
-    const played = new Set();
 
     function profilePicker(label) {
         const select = element('select', 'firsthand-select');
@@ -172,6 +152,10 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
         }, 'сообщений');
     }
 
+    const power = element('input', 'firsthand-switch');
+    power.type = 'checkbox';
+    power.setAttribute('role', 'switch');
+    addSetting(config, 'enabled', 'Включить Firsthand', 'fa-power-off', power, field => field.checked);
     const connectionCard = section('Подключение', 'fa-plug', 'connection');
     const settingsProfile = profilePicker('Профиль подключения в настройках');
     const profileRow = element('div', 'firsthand-profile-row');
@@ -269,7 +253,8 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
     };
 
     for (const [key, [label, glyph]] of [['', ['Все', 'fa-folder-open']], ...Object.entries(CATEGORIES)]) {
-        const folder = button(label, glyph, true);
+        const folder = button(label, glyph);
+        folder.title = label;
         folder.classList.add('firsthand-folder');
         folder.dataset.category = key;
         folder.onclick = () => { categoryFilter = key; renderManager(); };
@@ -298,10 +283,10 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
 
     function showRequests(state) {
         requests = state;
-        test.disabled = !available || state.checking;
-        history.disabled = !available || state.reading || !current?.pair || current.replyId < 0;
+        const off = !current?.settings.enabled;
+        test.disabled = off || !available || state.checking;
+        history.disabled = off || !available || state.reading || !current?.pair || current.replyId < 0;
         showButtonBusy(test, state.checking, 'fa-plug-circle-check');
-        showButtonBusy(history, state.reading, 'fa-book-open');
         connectionInfo.textContent = state.checking ? state.connectionStatus : (profileFeedback || state.connectionStatus);
         connectionInfo.hidden = !connectionInfo.textContent;
 
@@ -309,16 +294,8 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
         const running = Boolean(scope && scope === state.activeScope);
         const waiting = Boolean(scope && state.waitingScopes.includes(scope));
         const busy = running || waiting;
-        const phase = running ? 'running' : waiting ? 'waiting' : 'idle';
-        if (shell.dataset.analysis !== phase) {
-            shell.dataset.analysis = phase;
-            blockContent.inert = busy;
-            progress.hidden = !busy;
-            progressIcon.classList.toggle('fa-spinner', running);
-            progressIcon.classList.toggle('fa-hourglass-half', !running);
-            progressText.textContent = running ? 'Анализ сообщений…' : waiting ? 'Анализ в очереди' : '';
-        }
-        retryBar.hidden = busy || !scope || scope !== state.failedScope;
+        showButtonBusy(history, busy, 'fa-book-open');
+        retry.hidden = !current?.settings.enabled || busy || !scope || scope !== state.failedScope;
     }
 
     function showStatus(text) {
@@ -343,7 +320,13 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
         const edit = button('Править факт', 'fa-pen');
         const remove = button('Удалить факт', 'fa-trash-can');
         const back = button('Закрыть действия', 'fa-xmark');
-        more.onclick = () => { actions.replaceChildren(edit, remove, back); edit.focus(); };
+        const controls = [edit, remove, back];
+        if (fact.mergedFrom) {
+            const split = button('Разделить на исходные записи', 'fa-code-branch', true);
+            split.onclick = () => { if (editFact(current.pair.scope, fact.id, { split: true })) showManagerFeedback('Исходные записи восстановлены.'); };
+            controls.splice(1, 0, split);
+        }
+        more.onclick = () => { actions.replaceChildren(...controls); edit.focus(); };
         back.onclick = () => { actions.replaceChildren(more); more.focus(); };
         actions.append(more);
         node.append(actions);
@@ -355,7 +338,7 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
             confirm.onclick = () => {
                 if (editFact(current.pair.scope, fact.id, null)) showManagerFeedback('Факт удалён.');
             };
-            cancel.onclick = () => { actions.replaceChildren(edit, remove, back); remove.focus(); };
+            cancel.onclick = () => { actions.replaceChildren(...controls); remove.focus(); };
             cancel.focus();
         };
 
@@ -412,49 +395,39 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
         showTab(tab);
     }
 
-    function showFactActions(fact) {
-        selected = fact.direction;
-        categoryFilter = fact.category;
-        openWindow('facts');
-        const item = Array.from(factsLists.querySelectorAll('[data-fact-id]')).find(node => node.dataset.factId === fact.id);
-        item?.querySelector('button')?.click();
-    }
 
-    function cover(direction, interactive) {
+    function cover(direction) {
         const [learner, subject] = owner(current.pair, direction);
         const label = `Знает · ${learner.name}`;
-        const face = interactive ? button(`${subject.name}. ${label}`) : element('div');
+        const face = button(`${subject.name}. ${label}`);
         face.classList.add('firsthand-cover');
         face.dataset.direction = direction;
         const image = element('img', 'firsthand-cover-art');
         image.alt = '';
         image.decoding = 'async';
-        if (interactive) image.loading = 'lazy';
+        image.loading = 'lazy';
         image.draggable = false;
         image.onerror = () => {
             image.onerror = () => { image.hidden = true; };
             image.src = subject.thumb;
         };
-        image.src = interactive && subject.portrait ? subject.portrait : subject.thumb;
+        image.src = subject.portrait || subject.thumb;
         const caption = element('span', 'firsthand-cover-copy');
         caption.append(element('strong', '', subject.name), element('small', '', label));
         face.append(image, caption);
-        if (interactive) face.onclick = () => { selected = direction; renderManager(); };
+        face.onclick = () => { selected = direction; renderManager(); };
         return face;
     }
 
     function renderCovers() {
-        faces.replaceChildren();
         menuCovers.replaceChildren();
         if (!current.pair) return;
         for (const direction of DIRECTIONS) {
-            faces.append(cover(direction, false));
-            menuCovers.append(cover(direction, true));
+            menuCovers.append(cover(direction));
         }
     }
 
-    function factCard(fact, managing) {
-        const [, subject] = owner(current.pair, fact.direction);
+    function factCard(fact) {
         const [category, glyph] = CATEGORIES[fact.category];
         const card = element('article', 'firsthand-fact');
         card.dataset.factId = fact.id;
@@ -462,7 +435,7 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
         card.dataset.direction = fact.direction;
         card.classList.toggle('firsthand-new', fact.fresh);
         const copy = element('div', 'firsthand-text');
-        const meta = element('small', 'firsthand-meta', managing ? category : subject.name);
+        const meta = element('small', 'firsthand-meta', category);
         copy.append(meta, element('span', '', fact.text));
         if (fact.sourceNote) {
             const note = element('small', 'firsthand-source-note');
@@ -470,70 +443,18 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
             copy.append(note);
         }
         card.append(icon(glyph), copy);
-        if (managing) manageFact(card, fact);
-        else {
-            const actions = button('Править или удалить факт', 'fa-ellipsis');
-            actions.classList.add('firsthand-fact-menu');
-            actions.onclick = () => showFactActions(fact);
-            card.append(actions);
-        }
+        manageFact(card, fact);
         return card;
     }
 
-    function renderLatest() {
-        latest.replaceChildren();
-        for (const fact of current.facts.slice(-2).reverse()) {
-            const [, subject] = owner(current.pair, fact.direction);
-            const slip = button(`${subject.name}. ${fact.text}. Раскрыть все записи`);
-            slip.classList.add('firsthand-slip');
-            slip.classList.toggle('firsthand-new', fact.fresh);
-            slip.dataset.category = fact.category;
-            slip.setAttribute('aria-controls', panel.id);
-            const name = element('span', 'firsthand-slip-name');
-            name.append(icon(CATEGORIES[fact.category][1]), subject.name);
-            slip.append(name, element('span', '', fact.text));
-            slip.onclick = () => { expanded = true; syncHeader(); toggle.focus({ preventScroll: true }); };
-            latest.append(slip);
-        }
-        if (!current.facts.length) latest.append(element('p', 'firsthand-empty', 'Пока нет записей.'));
-    }
-
-    function renderArchive() {
-        preview.replaceChildren();
-        const facts = [...current.facts].reverse();
-        for (const [category, [label, glyph]] of Object.entries(CATEGORIES)) {
-            const group = facts.filter(fact => fact.category === category);
-            if (!group.length) continue;
-            const topic = element('section', 'firsthand-category');
-            topic.dataset.category = category;
-            const title = element('h4');
-            title.append(icon(glyph), label, element('small', '', String(group.length)));
-            const entries = element('div', 'firsthand-cards');
-            for (const fact of group) entries.append(factCard(fact, false));
-            topic.append(title, entries);
-            preview.append(topic);
-        }
-        if (!facts.length) preview.append(element('p', 'firsthand-empty', 'Пока нет записей.'));
-        archiveDirty = false;
-    }
-
-    function syncHeader() {
-        const label = expanded ? 'Свернуть записи' : 'Раскрыть все записи';
-        foldLabel.textContent = label;
-        foldCount.textContent = String(current.facts.length);
-        toggle.setAttribute('aria-label', label);
-        toggle.setAttribute('aria-expanded', String(expanded));
-        latest.hidden = expanded;
-        panel.hidden = !expanded;
-        block.classList.toggle('firsthand-open', expanded);
-        if (expanded && archiveDirty) {
-            renderArchive();
-            for (const card of preview.querySelectorAll('.firsthand-new')) {
-                if (played.has(card.dataset.factId)) continue;
-                played.add(card.dataset.factId);
-                card.classList.add('firsthand-trace');
-            }
-        }
+    function renderNotice(data) {
+        const notice = data.notice;
+        if (!notice || !data.settings.enabled || !data.settings.showBlock) { block.remove(); return; }
+        const [, subject] = owner(data.pair, notice.fact.direction);
+        if (noticeAvatar.getAttribute('src') !== subject.thumb) noticeAvatar.src = subject.thumb;
+        block.dataset.direction = notice.fact.direction;
+        noticeName.textContent = subject.name;
+        noticeText.textContent = notice.fact.text;
     }
 
     function renderManager() {
@@ -551,12 +472,12 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
         title.append(subject.name, element('small', '', `Знает · ${learner.name}`));
         factsLists.append(title);
         const facts = current.facts.filter(fact => fact.direction === selected && (!categoryFilter || fact.category === categoryFilter));
-        for (const fact of facts.reverse()) factsLists.append(factCard(fact, true));
+        for (const fact of facts.reverse()) factsLists.append(factCard(fact));
         if (!facts.length) factsLists.append(element('p', 'firsthand-empty', 'Здесь пока нет записей.'));
     }
 
     function place(replyId) {
-        if (!current?.settings.showBlock || !current.pair || replyId < 0) { block.remove(); return; }
+        if (!current?.settings.enabled || !current.settings.showBlock || !current.notice || current.notice.reply !== replyId) { block.remove(); return; }
         const text = document.querySelector(`#chat .mes[mesid="${replyId}"] .mes_text`);
         if (!text) { block.remove(); return; }
         if (current.settings.position === 'top') {
@@ -572,10 +493,11 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
     function render(data) {
         const changedScope = current?.pair?.scope !== data.pair?.scope;
         const coversChanged = changedScope || JSON.stringify(current?.pair) !== JSON.stringify(data.pair);
-        if (changedScope) { expanded = false; selected = USER_KNOWS_CHAR; categoryFilter = ''; profileFeedback = ''; played.clear(); }
+        if (changedScope) { selected = USER_KNOWS_CHAR; categoryFilter = ''; profileFeedback = ''; }
         current = data;
         showDebug(data.debug);
         showRequests(data.requests);
+        renderNotice(data);
         const limitText = `Чтение использует до ${data.settings.contextSize} последних сообщений текущего чата.`;
         history.title = `Прочитать историю. ${limitText}`;
         historyLimit.textContent = limitText;
@@ -583,9 +505,6 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
         if (rendered !== signature) {
             rendered = signature;
             if (coversChanged) renderCovers();
-            archiveDirty = true;
-            renderLatest();
-            syncHeader();
             renderManager();
         }
         if (dialog.open && activeTab === 'settings') {
@@ -598,7 +517,6 @@ export function makeUi({ getView, profiles, getStatus, options, editFact, downlo
         place(data.replyId);
     }
 
-    toggle.onclick = () => { expanded = !expanded; syncHeader(); };
     close.onclick = () => dialog.close();
     dialog.onclick = event => { if (event.target === dialog) dialog.close(); };
     dialog.addEventListener('close', () => { pendingClear = null; confirm.hidden = true; });

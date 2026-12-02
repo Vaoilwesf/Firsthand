@@ -9,8 +9,8 @@ const REASONS = new Set(['empty_roleplay_reply', 'profile_unavailable', 'no_prof
     'authorization_failed', 'rate_limited', 'upstream_timeout', 'server_error', 'request_rejected', 'network_error', 'request_failed']);
 const COUNTERS = ['request', 'reply', 'through', 'durationMs', 'httpStatus', 'queuedMs', 'firstContextReply', 'contextMessages',
     'contextLimit', 'analysisInterval', 'interval', 'newMessages', 'existingFacts', 'outputTokenLimit', 'outputCharacters',
-    'inputTokens', 'outputTokens', 'reasoningTokens', 'proposed', 'duplicateOrRemoved', 'added'];
-const REJECTIONS = ['shape', 'text', 'evidence', 'oldEvidence', 'overLimit'];
+    'inputTokens', 'outputTokens', 'reasoningTokens', 'proposed', 'duplicateOrRemoved', 'added', 'merged', 'storedFacts', 'pairSlot'];
+const REJECTIONS = ['shape', 'text', 'offTopic', 'evidence', 'oldEvidence', 'overLimit'];
 
 export function journalFor(metadata, create = false) {
     if (!metadata) return null;

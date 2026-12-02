@@ -1,6 +1,7 @@
 export const CATEGORIES = {
     personal: ['Личное', 'fa-user'],
     family: ['Семья', 'fa-people-group'],
+    work_finance: ['Работа и финансы', 'fa-briefcase'],
     hobbies_skills: ['Увлечения и навыки', 'fa-screwdriver-wrench'],
     preferences: ['Предпочтения', 'fa-bookmark'],
     sex: ['Секс', 'fa-lock'],
@@ -21,11 +22,13 @@ Exclude private thoughts, hidden acts, narrator-only knowledge, rumors, jokes, g
 
 Use char_knows_user when CHAR learns about USER, and user_knows_char when USER learns about CHAR. Compare meanings against existing facts in that direction and against other candidates in this response. Skip restatements even across categories. Keep only genuinely new information. Existing records are for comparison and do not establish new knowledge.
 
-Write one concise, self-contained profile detail in natural Russian, directly describing the subject. Preserve meaningful specifics and time qualifiers supported by the evidence. Omit the speech attribution and scene framing. Choose one category from personal, family, hobbies_skills, preferences, sex. Use sex only for established intimate preferences and boundaries.
+Exclude physical appearance, visible features, clothing, ordinary names, surnames, full names, introductions and short forms of given names. The only naming detail worth keeping is a distinctive nickname or alias that the learner actually discovered in the story.
+
+Write one concise, self-contained profile detail in natural Russian, directly describing the subject. Preserve meaningful specifics and time qualifiers supported by the evidence. Omit the speech attribution and scene framing. Choose one category from personal, family, work_finance, hobbies_skills, preferences, sex. Use work_finance for jobs, professional roles, income, and established financial circumstances. Use sex only for established intimate preferences and boundaries.
 
 Also supply source_note, a separate Russian caption for the reader. In one short clause (aim for four to nine words, at most 100 characters), say how the learner found out. Ground it only in the cited messages. Include a time, place or occasion only if explicitly established there. Omit quotes, private thoughts, inference and repetition of the fact. When the source supports only the manner of disclosure or observation, describe just that. Leave the caption empty if the evidence cannot support it.
 
-Keep internal reasoning brief. Return only a JSON object with a facts array. Each entry must contain direction (one of the two direction codes), category (one of the five category codes), text (a short Russian string), source_note, and evidence_message_ids (an array of numeric source message IDs). Cite where the learner found out, including at least one message marked new_since_last_analysis. Return at most twelve entries. An empty array is the correct result whenever nothing qualifies: {"facts":[]}.`;
+Keep internal reasoning brief. Return only a JSON object with a facts array. Each entry must contain direction (one of the two direction codes), category (one of the listed category codes), text (a short Russian string), source_note, and evidence_message_ids (an array of numeric source message IDs). Cite where the learner found out, including at least one message marked new_since_last_analysis. Return at most twelve entries. An empty array is the correct result whenever nothing qualifies: {"facts":[]}.`;
 
 export function cleanStory(value) {
     return String(value ?? '')
@@ -61,14 +64,18 @@ export function factKey(direction, value) {
     return `${direction}:${signature(canonical)}`;
 }
 
-export function makeAnalyzerMessages(pair, rows, through, stored) {
+const MERGE_REVIEW = 'This pass may also group one pair of existing records. Only records with review_id are eligible. Choose two closely related details about the same subject, in the same category and knowledge direction. Keep every detail and qualifier in one natural Russian statement of at most 120 characters, no longer than the two originals together. Do not invent a causal link, resolve contradictions, or group records merely because they share a category. If suitable, add a top-level merge object with ids (two review_id strings) and text (the combined statement). Otherwise omit merge. Keep new facts in facts.';
+
+export function makeAnalyzerMessages(pair, rows, through, stored, review = false) {
     return [
-        { role: 'system', content: ANALYZER_PROMPT },
+        { role: 'system', content: review ? ANALYZER_PROMPT + '\n\n' + MERGE_REVIEW : ANALYZER_PROMPT },
         {
             role: 'user',
             content: JSON.stringify({
                 participants: { CHAR: pair.character.name, USER: pair.persona.name },
-                existing_facts: stored.map(({ direction, category, text }) => ({ direction, category, text })),
+                existing_facts: stored.map(({ id, direction, category, text, mergedFrom, manual }) => ({
+                    direction, category, text, ...(review && !mergedFrom && !manual ? { review_id: id } : {}),
+                })),
                 story: rows.map(({ id, speaker, name, text }) => ({
                     id, speaker, name, text, new_since_last_analysis: id > through,
                 })),
@@ -90,6 +97,17 @@ function directionFromNames(entry, pair) {
     return undefined;
 }
 
+function isProfileNoise(value, pair) {
+    const text = value.toLowerCase().replace(/ё/g, 'е');
+    const words = text.match(/[а-я-]+/g) ?? [];
+    if (!words.some(word => /^(?:прозвищ|псевдоним|кличк|позывн)/u.test(word))) {
+        if (/(?:^|[\s,])(?:полное имя|настоящее имя|имя при рождении|имя и фамилия|фамилия)\s*[:—–-]/u.test(text)) return true;
+        const introduced = text.match(/(?:^|[\s,])зовут\s+([а-я-]+)(?:\s+[а-я-]+){0,2}[.!]?$/u);
+        if (introduced && [pair?.persona.name, pair?.character.name].some(name => name?.toLowerCase().replace(/ё/g, 'е').split(/\s+/).includes(introduced[1]))) return true;
+    }
+    return /^(?:у [а-я-]+(?: [а-я-]+)? |имеет |носит )?(?:темные|светлые|рыжие|черные|русые|белокурые|длинные|короткие|карие|голубые|зеленые|серые|синие)(?: и [а-я-]+)? (?:волосы|глаза)[.!]?$/u.test(text);
+}
+
 export function parseFacts(content, rows, through, pair) {
     const raw = String(content ?? '').trim();
     const fenced = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
@@ -98,7 +116,7 @@ export function parseFacts(content, rows, through, pair) {
 
     const byId = new Map(rows.map(row => [row.id, row]));
     const accepted = [];
-    const rejected = { shape: 0, text: 0, evidence: 0, oldEvidence: 0, overLimit: Math.max(0, parsed.facts.length - 12) };
+    const rejected = { shape: 0, text: 0, offTopic: 0, evidence: 0, oldEvidence: 0, overLimit: Math.max(0, parsed.facts.length - 12) };
     for (const entry of parsed.facts.slice(0, 12)) {
         const direction = entry?.direction ?? (entry ? directionFromNames(entry, pair) : undefined);
         if (!DIRECTIONS.includes(direction) || !Object.hasOwn(CATEGORIES, entry?.category) || typeof entry.text !== 'string') {
@@ -110,6 +128,7 @@ export function parseFacts(content, rows, through, pair) {
             rejected.text++;
             continue;
         }
+        if (isProfileNoise(value, pair)) { rejected.offTopic++; continue; }
         const ids = entry.evidence_message_ids ?? (Number.isInteger(entry.message) ? [entry.message] : null);
         if (!Array.isArray(ids) || !ids.length || ids.length > 6 || !ids.every(id => Number.isInteger(id) && byId.has(id))) {
             rejected.evidence++;
@@ -129,7 +148,23 @@ export function parseFacts(content, rows, through, pair) {
             evidence: [...new Set(ids)].map(id => [id, byId.get(id).version]),
         });
     }
-    return { facts: accepted, proposed: parsed.facts.length, rejected };
+    return { facts: accepted, proposed: parsed.facts.length, rejected, merge: parsed.merge };
+}
+
+export function applyMerge(records, proposal, snapshot, excluded) {
+    if (!Array.isArray(proposal?.ids) || proposal.ids.length !== 2 || new Set(proposal.ids).size !== 2 || typeof proposal.text !== 'string') return false;
+    const [a, b] = proposal.ids.map(id => records.find(fact => fact.id === id));
+    if (!a || !b || a.direction !== b.direction || a.category !== b.category) return false;
+    if ([a, b].some(f => f.manual || f.mergedFrom || !snapshot.some(old => old.id === f.id && old.text === f.text && old.category === f.category && old.direction === f.direction))) return false;
+    const text = normalizeFact(proposal.text);
+    if (!/\p{Script=Cyrillic}/u.test(text) || isProfileNoise(text) || /[<>\u0000-\u001f]/u.test(text) || text.length > Math.min(120, a.text.length + b.text.length + 1)) return false;
+    const key = factKey(a.direction, text);
+    if (excluded.includes(key) || records.some(f => factKey(f.direction, f.text) === key)) return false;
+    const combined = { ...a, text, addedAt: Math.max(a.addedAt, b.addedAt), mergedFrom: [a, b] };
+    combined.sourceNote = [...new Set([a.sourceNote, b.sourceNote].filter(Boolean))].join(' ');
+    records.splice(records.indexOf(a), 1, combined);
+    records.splice(records.indexOf(b), 1);
+    return true;
 }
 
 export function makeReminder(pair, facts) {

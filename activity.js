@@ -3,7 +3,7 @@ import { describeCompletion } from './debug.js';
 const QUIET_MS = 1250;
 const LOCAL_GENERATION_ROUTE = /^\/api\/(?:backends\/(?:chat-completions|text-completions|kobold|koboldhorde|ai21)\/generate|novelai\/generate(?:-image|-audio)?|horde\/generate-image|(?:sd(?:\/[\w-]+)?|openai|google|openrouter\/image)\/generate(?:-image|-video)?)\/?$/i;
 
-export function makeActivityMonitor(onChange) {
+export function makeActivityMonitor(onChange, isEnabled = () => true) {
     let active = 0;
     let changedAt = performance.now();
     const followed = new WeakMap();
@@ -36,6 +36,7 @@ export function makeActivityMonitor(onChange) {
     // Observe the lifecycle of known local generation routes. Keep the original promise and arguments.
     const originalFetch = window.fetch;
     window.fetch = function (input, options) {
+        if (!isEnabled()) return Reflect.apply(originalFetch, this, arguments);
         const url = input instanceof Request ? input.url : input;
         const method = options?.method ?? (input instanceof Request ? input.method : undefined);
         if (!isGeneration(url, method)) return Reflect.apply(originalFetch, this, arguments);
@@ -67,7 +68,7 @@ export function makeActivityMonitor(onChange) {
     const ajax = new WeakMap();
     window.jQuery?.(document)
         .on('ajaxSend.firsthand', (_, xhr, settings) => {
-            if (isGeneration(settings.url, settings.type)) ajax.set(xhr, track());
+            if (isEnabled() && isGeneration(settings.url, settings.type)) ajax.set(xhr, track());
         })
         .on('ajaxComplete.firsthand', (_, xhr) => {
             ajax.get(xhr)?.();
@@ -79,6 +80,7 @@ export function makeActivityMonitor(onChange) {
     document.addEventListener('firsthand:activity', event => {
         const { id, busy } = event.detail ?? {};
         if (typeof id !== 'string' || !id) return;
+        if (!isEnabled() && busy !== false) return;
         if (busy === true) externalJobs.set(id, performance.now() + 300_000);
         else if (busy === false) externalJobs.delete(id);
         touch();

@@ -9,12 +9,12 @@ import { makeActivityMonitor } from './activity.js';
 import { appendDebug, describeFailure, exportDebug, journalFor } from './debug.js';
 import {
     cleanStory, factKey, hasStory, makeAnalyzerMessages, makeReminder,
-    normalizeFact, parseFacts, signature, NEW_FACT_REPLIES,
+    normalizeFact, parseFacts, applyMerge, signature, NEW_FACT_REPLIES,
 } from './model.js';
 import { makeUi } from './ui.js';
 
 const ID = 'firsthand';
-const DEFAULTS = { profileId: '', analysisEvery: 6, contextSize: 18, reminderEvery: 6, showBlock: true, position: 'bottom' };
+const DEFAULTS = { enabled: true, profileId: '', analysisEvery: 6, contextSize: 18, reminderEvery: 6, showBlock: true, position: 'bottom', noticeEpoch: 0 };
 const ROLEPLAY_TYPES = new Set([undefined, null, 'normal', 'continue', 'regenerate', 'swipe', 'append', 'appendFinal']);
 const REQUEST_TIMEOUT = 90_000;
 const CHECK_TIMEOUT = 25_000;
@@ -35,6 +35,9 @@ let chatElement;
 let observer;
 let status = '';
 let groupGenerating = false;
+let activeNotice;
+let noticeTimer;
+let enabled = false;
 const received = new Map();
 const tickets = new Map();
 
@@ -63,7 +66,17 @@ function options(patch) {
     const config = settings();
     const profileChanged = 'profileId' in patch && patch.profileId !== config.profileId;
     Object.assign(config, patch);
+    if (patch.enabled === false || patch.showBlock === false) {
+        config.noticeEpoch++;
+        clearNotice();
+    }
+    enabled = config.enabled;
     saveSettingsDebounced();
+    if ('enabled' in patch) {
+        clearTimeout(timer);
+        resetChat();
+        return;
+    }
     if (profileChanged) {
         historyJob = null;
         connectionCheck = null;
@@ -159,11 +172,6 @@ function bucket(ctx, pair, create = false) {
     return ctx.chatMetadata[ID]?.pairs?.[pair.key] ?? null;
 }
 
-function visibleFacts(saved, rows) {
-    const versions = new Map(rows.map(({ id, version }) => [id, version]));
-    return (saved?.facts ?? []).filter(fact => fact.evidence?.every(([id, version]) => versions.get(id) === version) ?? true);
-}
-
 function persist(ctx) {
     void ctx.saveMetadata().catch(() => setStatus('Не удалось сохранить журнал чата.'));
 }
@@ -212,13 +220,14 @@ function getView() {
     const pair = pairFor(ctx, ctx.chat[replyId]);
     const data = { pair, replyId, debug: debugSummary(ctx), settings: settings(), requests: requestState() };
     if (!pair) return { ...data, facts: [] };
-    const rows = story(ctx, pair);
-    const recentBoundary = rows.filter(row => row.speaker !== 'OTHER').at(-NEW_FACT_REPLIES)?.id ?? -1;
-    const facts = visibleFacts(bucket(ctx, pair), rows).map(fact => ({
+    const saved = bucket(ctx, pair);
+    const recentBoundary = ctx.chat.length - NEW_FACT_REPLIES;
+    const facts = (saved?.facts ?? []).map(fact => ({
         ...fact,
         fresh: fact.addedAt >= recentBoundary,
     }));
-    return { ...data, facts };
+    const notice = activeNotice?.scope === pair.scope && activeNotice.reply === replyId ? activeNotice : null;
+    return { ...data, facts, notice };
 }
 
 function editFact(scope, id, patch) {
@@ -229,19 +238,28 @@ function editFact(scope, id, patch) {
     const index = saved?.facts.findIndex(fact => fact.id === id) ?? -1;
     if (index < 0) return false;
     const fact = saved.facts[index];
+    if (patch?.split) {
+        if (!fact.mergedFrom) return false;
+        saved.facts.splice(index, 1, ...fact.mergedFrom.map(original => ({ ...original, manual: true })));
+        persist(ctx);
+        repaint();
+        return true;
+    }
     const originalKey = factKey(fact.direction, fact.text);
     if (patch) {
         const text = normalizeFact(patch.text);
         if (!hasStory(text) || text.length > 180) return false;
         const key = factKey(fact.direction, text);
-        const duplicate = visibleFacts(saved, story(ctx, pair)).some(other => other.id !== id && factKey(other.direction, other.text) === key);
+        const duplicate = saved.facts.some(other => other.id !== id && factKey(other.direction, other.text) === key);
         if (duplicate) return false;
         if (text !== fact.text) fact.evidence = [];
-        Object.assign(fact, { text, category: patch.category });
+        Object.assign(fact, { text, category: patch.category, manual: true });
         if (typeof patch.sourceNote === 'string') fact.sourceNote = normalizeFact(patch.sourceNote).slice(0, 100);
     } else {
         saved.facts.splice(index, 1);
+        for (const original of fact.mergedFrom ?? []) saved.excluded.push(factKey(original.direction, original.text));
     }
+    if (activeNotice?.scope === scope && (activeNotice.fact.id === id || fact.mergedFrom?.some(f => f.id === activeNotice.fact.id))) clearNotice();
     if (!saved.excluded.includes(originalKey)) saved.excluded.push(originalKey);
     saved.excluded = saved.excluded.slice(-512);
     persist(ctx);
@@ -268,16 +286,17 @@ function updateRequests() {
 
 function schedule(delay = 50) {
     clearTimeout(timer);
-    if (!activeRequest && (connectionCheck || historyJob || tickets.size)) timer = setTimeout(run, Math.max(0, delay));
+    if (enabled && !activeRequest && (connectionCheck || historyJob || tickets.size)) timer = setTimeout(run, Math.max(0, delay));
 }
 
-const activity = makeActivityMonitor(schedule);
+const activity = makeActivityMonitor(schedule, () => enabled);
 
 function waitForIdle() {
     return isGenerating() || groupGenerating ? 500 : activity.waiting(chatElement);
 }
 
 function checkConnection() {
+    if (!enabled) return;
     const { profileId } = settings();
     if (!profileId || connectionCheck || !profiles().some(profile => profile.id === profileId)) return;
     connectionCheck = { profileId };
@@ -329,6 +348,7 @@ async function runConnectionCheck(check) {
 }
 
 function readHistory() {
+    if (!enabled) return;
     const ctx = context();
     const id = lastReply(ctx);
     const pair = pairFor(ctx, ctx.chat[id]);
@@ -341,6 +361,7 @@ function readHistory() {
 }
 
 function retryAnalysis() {
+    if (!enabled) return;
     const previous = failedAnalysis;
     if (!previous) return;
     const ctx = context();
@@ -367,6 +388,7 @@ function clearReminder() {
 
 function onStart(type, _options, dryRun) {
     if (dryRun || !ROLEPLAY_TYPES.has(type)) return;
+    if (activeNotice) { clearNotice(); repaint(); }
     activeRequest?.abort('foreground');
     clearReminder();
     reminder = null;
@@ -384,7 +406,7 @@ function prepareReminder(type, args, dryRun) {
     const rows = story(ctx, pair);
     const window = rows.filter(row => row.speaker !== 'OTHER' && row.id > saved.reminded);
     if (window.length < settings().reminderEvery) return;
-    const text = makeReminder(pair, visibleFacts(saved, rows));
+    const text = makeReminder(pair, saved.facts);
     if (!text) return;
     reminder = { scope: pair.scope, through: window.at(-1).id };
     setExtensionPrompt(ID, text, extension_prompt_types.IN_CHAT, 2, false, extension_prompt_roles.SYSTEM);
@@ -399,6 +421,31 @@ function onReceived(rawId, type) {
     received.set(id, { chat: ctx.chat, rendered: false });
     for (const key of received.keys()) if (key < id - 8 || key > id) received.delete(key);
     activity.touch();
+}
+
+function clearNotice() {
+    clearTimeout(noticeTimer);
+    activeNotice = null;
+}
+
+function deliverNotice(ctx, pair, reply) {
+    const config = settings();
+    const saved = bucket(ctx, pair);
+    if (!config.showBlock || saved?.noticeEpoch !== config.noticeEpoch || !saved?.pendingNotices?.length || reply <= saved.noticeAfter) return;
+    let fact;
+    while (!fact && saved.pendingNotices.length) {
+        const id = saved.pendingNotices.shift();
+        for (const record of saved.facts) {
+            fact = record.mergedFrom?.find(original => original.id === id) ?? (record.id === id ? record : null);
+            if (fact) break;
+        }
+    }
+    saved.noticeAfter = reply;
+    persist(ctx);
+    if (!fact) return;
+    clearNotice();
+    activeNotice = { scope: pair.scope, reply, fact };
+    noticeTimer = setTimeout(() => { clearNotice(); repaint(); }, 9000);
 }
 
 function consider(rawId, fromRender = false) {
@@ -416,6 +463,10 @@ function consider(rawId, fromRender = false) {
             recordDebug(ctx, 'analysis_skipped', { reply: id, reason: 'empty_roleplay_reply' });
         }
         return;
+    }
+    if (!item.notified) {
+        item.notified = true;
+        deliverNotice(ctx, pair, id);
     }
     if (reminder?.scope === pair.scope) {
         const saved = bucket(ctx, pair, true);
@@ -449,7 +500,7 @@ function finishJob(job) {
 }
 
 async function run() {
-    if (activeRequest) return;
+    if (!enabled || activeRequest) return;
     if (connectionCheck) { await runConnectionCheck(connectionCheck); return; }
     const job = historyJob ?? tickets.values().next().value;
     if (!job) return;
@@ -516,7 +567,8 @@ async function run() {
     const request = journal.nextRequest++;
     const startedAt = performance.now();
     const transport = activity.watchResponse(controller.signal);
-    const priorFacts = visibleFacts(saved, rows);
+    const priorFacts = (saved?.facts ?? []).map(f => ({ ...f }));
+    const review = ((saved?.completedAnalyses ?? 0) + 1) % 4 === 0 && priorFacts.length >= 2;
     const report = (event, details) => recordDebug(ctx, event, {
         request, reply: job.id, trigger: job.manual ? 'manual' : 'automatic',
         durationMs: Math.round(performance.now() - startedAt), httpStatus: transport.status, ...details,
@@ -525,13 +577,14 @@ async function run() {
         queuedMs: Math.round(startedAt - job.queuedAt), firstContextReply: subset[0]?.id,
         contextMessages: subset.length, contextLimit: config.contextSize, analysisInterval: config.analysisEvery,
         newMessages, existingFacts: priorFacts.length, outputTokenLimit: OUTPUT_TOKENS,
+        pairSlot: Object.keys(ctx.chatMetadata[ID]?.pairs ?? {}).indexOf(pair.key) + 1,
     });
     setStatus(job.manual ? 'Читаю историю чата.' : 'Анализирую последние сообщения.');
     let phase = 'prepare';
     let completion = {};
     let outputCharacters;
     try {
-        const messages = makeAnalyzerMessages(pair, subset, through, priorFacts);
+        const messages = makeAnalyzerMessages(pair, subset, through, priorFacts, review);
         const prompt = ConnectionManagerRequestService.constructPrompt(messages, config.profileId);
         phase = 'request';
         const result = await ConnectionManagerRequestService.sendRequest(config.profileId, prompt, OUTPUT_TOKENS, {
@@ -565,7 +618,7 @@ async function run() {
         }
         phase = 'parse';
         const parsed = parseFacts(content, subset, through, pair);
-        if (parsed.proposed && !parsed.facts.length) {
+        if (parsed.proposed > parsed.rejected.offTopic && !parsed.facts.length) {
             failedAnalysis = job;
             report('analysis_failed', { reason: 'no_valid_facts', outputCharacters, ...completion,
                 proposed: parsed.proposed, rejected: parsed.rejected });
@@ -574,7 +627,11 @@ async function run() {
         }
         phase = 'save';
         const current = bucket(latest, pair, true);
-        const seen = new Set([...current.excluded, ...visibleFacts(current, currentRows).map(fact => factKey(fact.direction, fact.text))]);
+        const seen = new Set(current.excluded);
+        for (const record of current.facts) {
+            seen.add(factKey(record.direction, record.text));
+            for (const original of record.mergedFrom ?? []) seen.add(factKey(original.direction, original.text));
+        }
         let added = 0;
         const storedByDirection = { char_knows_user: 0, user_knows_char: 0 };
         const storedByCategory = {};
@@ -584,6 +641,12 @@ async function run() {
             seen.add(key);
             const id = Array.from(crypto.getRandomValues(new Uint32Array(3)), number => number.toString(36)).join('-');
             current.facts.push({ ...fact, id, addedAt: job.id });
+            if (settings().showBlock && settings().noticeEpoch === config.noticeEpoch) {
+                if (current.noticeEpoch !== config.noticeEpoch) current.pendingNotices = [];
+                current.noticeEpoch = config.noticeEpoch;
+                (current.pendingNotices ??= []).push(id);
+                current.noticeAfter = lastReply(latest);
+            }
             added++;
             storedByDirection[fact.direction]++;
             storedByCategory[fact.category] = (storedByCategory[fact.category] ?? 0) + 1;
@@ -592,10 +655,13 @@ async function run() {
             current.analyzed = job.id;
             current.version = end.version;
         }
-        report('analysis_completed', { outputCharacters, ...completion, proposed: parsed.proposed,
+        const merged = review && applyMerge(current.facts, parsed.merge, priorFacts, current.excluded);
+        current.completedAnalyses = (current.completedAnalyses ?? 0) + 1;
+        report('analysis_completed', { outputCharacters, ...completion, proposed: parsed.proposed, merged: Number(merged), storedFacts: current.facts.length,
             rejected: parsed.rejected, duplicateOrRemoved: parsed.facts.length - added, added, storedByDirection, storedByCategory });
         persist(latest);
         if (added) setStatus(`Добавлено записей: ${added}.`);
+        else if (merged) setStatus('Две связанные записи объединены.');
         else if (parsed.facts.length) setStatus('Предложенные факты уже учтены или были удалены.');
         else setStatus('Новых фактов в этих сообщениях нет.');
         repaint();
@@ -615,7 +681,7 @@ async function run() {
         if (reason === 'timeout') {
             failedAnalysis = job;
             report('analysis_failed', { reason: 'timeout', ...completion });
-            setStatus('Профиль не ответил вовремя. Анализ можно повторить в инфоблоке.');
+            setStatus('Профиль не ответил вовремя. Повторите анализ в меню Firsthand.');
         } else if (reason === 'foreground' || reason === 'profile') {
             if (reason === 'foreground' && !job.manual && tickets.get(pair.scope) === job) waitingAnalysis = job;
             report('analysis_interrupted', { reason: reason === 'foreground' ? 'main_generation_started' : 'profile_changed' });
@@ -628,12 +694,13 @@ async function run() {
 
 function watchChat() {
     const element = document.getElementById('chat');
+    if (!enabled) { observer?.disconnect(); chatElement = null; return; }
     if (!element || element === chatElement) return;
     observer?.disconnect();
     chatElement = element;
     let frame = 0;
     observer = new MutationObserver(mutations => {
-        if (frame || !mutations.some(change => !change.target.closest?.('.firsthand-block'))) return;
+        if (!activeNotice || frame || !mutations.some(change => !change.target.closest?.('.firsthand-block'))) return;
         frame = requestAnimationFrame(() => {
             frame = 0;
             view?.place(lastReply(context()));
@@ -643,6 +710,7 @@ function watchChat() {
 }
 
 function resetChat() {
+    clearNotice();
     clearReminder();
     reminder = null;
     received.clear();
@@ -666,28 +734,30 @@ function onDelete() {
         const last = ctx.chat.length - 1;
         saved.analyzed = Math.min(saved.analyzed, last);
         saved.reminded = Math.min(saved.reminded, last);
+        if (Number.isInteger(saved.noticeAfter)) saved.noticeAfter = Math.min(saved.noticeAfter, last);
     }
     resetChat();
 }
 
 function init() {
     if (view) return;
+    enabled = settings().enabled;
     view = makeUi({ getView, profiles, getStatus: () => status, options, editFact, downloadDebug, clearDebug,
         checkConnection, readHistory, retryAnalysis, profilesRefreshed: schedule });
     watchChat();
-    const on = (name, fn) => eventSource.on(event_types[name], fn);
+    const on = (name, fn) => eventSource.on(event_types[name], (...args) => { if (enabled) return fn(...args); });
     on('GENERATION_STARTED', onStart);
     on('GENERATION_AFTER_COMMANDS', prepareReminder);
     on('GENERATE_AFTER_DATA', (_data, dryRun) => { if (!dryRun) clearReminder(); });
     on('GENERATION_ENDED', () => { clearReminder(); activity.touch(); });
     on('GENERATION_STOPPED', () => { clearReminder(); reminder = null; activity.touch(); });
-    on('GROUP_WRAPPER_STARTED', () => { groupGenerating = true; activity.touch(); });
-    on('GROUP_WRAPPER_FINISHED', () => { groupGenerating = false; clearReminder(); activity.touch(); });
+    eventSource.on(event_types.GROUP_WRAPPER_STARTED, () => { groupGenerating = true; if (enabled) activity.touch(); });
+    eventSource.on(event_types.GROUP_WRAPPER_FINISHED, () => { groupGenerating = false; if (enabled) { clearReminder(); activity.touch(); } });
     on('MESSAGE_RECEIVED', onReceived);
     on('CHARACTER_MESSAGE_RENDERED', id => { consider(id, true); repaint(); });
     on('USER_MESSAGE_RENDERED', repaint);
-    on('CHAT_CHANGED', resetChat);
-    on('PERSONA_CHANGED', resetChat);
+    eventSource.on(event_types.CHAT_CHANGED, resetChat);
+    eventSource.on(event_types.PERSONA_CHANGED, resetChat);
     on('MESSAGE_DELETED', onDelete);
     for (const name of ['MESSAGE_UPDATED', 'MESSAGE_EDITED']) on(name, id => { consider(id); repaint(); });
     for (const name of ['MESSAGE_SWIPED', 'MORE_MESSAGES_LOADED', 'PERSONA_UPDATED', 'CHARACTER_EDITED']) on(name, repaint);
